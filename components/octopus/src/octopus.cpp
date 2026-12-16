@@ -14,13 +14,16 @@ constexpr float FALL = 700.0f;          // px/s^2 when out of the water (same as
 // shakes
 constexpr float PX_PER_G = 700.0f;      // how hard a 1 g push throws it
 constexpr float DRAG_ALONG = 2.5f;      // how strongly moving water drags it when the tank is shaken/tilted (1/s)
+constexpr float KICK_EVERY = 0.15f;     // s between random flings while shaking
+constexpr float KICK_SPEED = 260.0f;    // px/s per fling (times shake strength)
+constexpr float KICK_SPIN = 14.0f;      // rad/s of random tumble per fling
+constexpr float MAX_FLING = 650.0f;     // px/s speed cap while thrown
 constexpr float SHAKE_DRAG = 1.1f;      // water slows a thrown octopus (1/s)
 constexpr float SPIN_GAIN = 0.035f, SPIN_DRAG = 1.3f;
-constexpr float BOUNCE = 0.5f;          // energy kept bouncing off the glass
+constexpr float BOUNCE = 0.75f;         // energy kept bouncing off the glass
 // righting itself
-constexpr float DAZED = 1.2f;           // seconds of daze after the shaking stops
+constexpr float DAZED = 2.0f;           // seconds of daze after the shaking stops
 constexpr float EASE_IN = 0.8f;         // then the righting effort builds up over this long
-constexpr float RIGHT_K = 7.0f, RIGHT_DAMP = 3.5f;
 constexpr float TILT_FOLLOW = 3.0f;     // how fast it turns to a new "up" (1/s)
 
 // swimming (only while nobody is moving the tank)
@@ -37,8 +40,13 @@ constexpr float SWIM_EASE = 1.5f;       // how quickly it gets up to speed / slo
 constexpr float SWIM_START = 1.5f;      // s of calm (after righting itself) before it swims
 constexpr float PI_F = 3.14159265f;
 constexpr float BOB_SPEED = 1.3f;       // rad/s: sleeping bob (one bob every ~5 s)
-constexpr float BOB_PX = 8.0f;          // px it lifts off the floor at the top of each bob
-constexpr float BOB_ROCK = 0.12f;       // rad of gentle rocking while asleep
+constexpr float BOB_PX = 14.0f;         // px it lifts off the floor at the top of each bob
+constexpr float BOB_ROCK = 0.2f;        // rad of gentle rocking while asleep
+constexpr float X_EYES_EXTRA = 1.5f;    // s the X eyes stay after the daze ends
+constexpr float POP_SCALE = 1.3f;       // how much bigger it swells when shaken
+constexpr float BREAK_MIN = 5 * 60.0f, BREAK_MAX = 25 * 60.0f;   // s awake between rest breaks (random)
+constexpr float BREAK_LEN_MIN = 12.0f, BREAK_LEN_MAX = 30.0f;    // s it stops and bobs (random)
+constexpr float SLEEP_CENTER = 14.0f;   // px/s it drifts toward the middle when asleep
 constexpr float SLEEP_SINK = 12.0f;     // px/s it settles toward the bottom when asleep
 constexpr float SINK_SPEED = 40.0f;     // px/s it sinks when its head is out
 constexpr float HEAD_CLEAR = 40.0f;     // px from its centre to above its head: stay at least this deep
@@ -60,7 +68,10 @@ constexpr float WAKE_EVERY = 0.07f;     // s between trail puffs
 constexpr float WAKE_LIFE = 1.6f;       // s each puff lasts
 constexpr float WAKE_BACK = 34.0f;      // px behind its centre (past the leg tips)
 constexpr Color WAKE = rgb(190, 225, 255);
-constexpr float ZZZ_PERIOD = 7.0f;      // s for each z to float up
+constexpr float ZZZ_EVERY = 2.4f;       // s between z's
+constexpr float ZZZ_SPEED = 12.0f;      // px/s each z floats up
+constexpr float ZZZ_GROW = 6.0f;        // s for a z to grow from small to big (smoothly)
+constexpr float ZZZ_SMALL = 1.0f, ZZZ_BIG = 2.6f;   // z size: px per font pixel
 constexpr Color ZZZ = rgb(235, 240, 255);
 constexpr Color EYE_WHITE = rgb(250, 244, 230), PUPIL = rgb(20, 16, 34);
 
@@ -90,16 +101,32 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
         const float body = upright_ + spin_ + lean_;
         const float torque = std::cos(body) * ax + std::sin(body) * ay;
         spinVel_ += torque * SPIN_GAIN * dt;
+        // Back-and-forth shaking cancels itself out, so it would just jiggle in
+        // place. Instead every so often the shake flings it a random way, harder
+        // the harder the shake, so it flies around the tank and off the glass.
+        kickTimer_ -= dt;
+        if (kickTimer_ <= 0) {
+            kickTimer_ = KICK_EVERY * (0.6f + 0.8f * frand(seed_));
+            const float strength = std::clamp(std::hypot(accelX, accelY), 0.6f, 2.0f);
+            const float dir = frand(seed_) * TWO_PI;
+            vx_ += std::cos(dir) * KICK_SPEED * strength;
+            vy_ += std::sin(dir) * KICK_SPEED * strength;
+            spinVel_ += (frand(seed_) - 0.5f) * KICK_SPIN * strength;
+            const float sp = std::hypot(vx_, vy_);
+            if (sp > MAX_FLING) { vx_ *= MAX_FLING / sp; vy_ *= MAX_FLING / sp; }
+        }
+    } else {
+        kickTimer_ = 0;   // first kick lands as soon as a shake starts
     }
     spinVel_ *= std::exp(-SPIN_DRAG * dt);
-    // Dazed for a moment, then it gradually swims itself the right way up (the
-    // short way round), with a little overshoot so it looks like effort.
-    if (calm_ > DAZED) {
-        const float k = std::min((calm_ - DAZED) / EASE_IN, 1.0f);
-        spin_ = std::remainder(spin_, TWO_PI);
-        spinVel_ += k * (-RIGHT_K * spin_ - RIGHT_DAMP * spinVel_) * dt;
-    }
     spin_ += spinVel_ * dt;
+    // After the daze it does not right itself: whatever angle the tumble left
+    // it at becomes its heading, and it turns from there toward its next route
+    // (the leftover spin just dies away in the water).
+    if (calm_ > DAZED) {
+        lean_ = std::remainder(lean_ + spin_, TWO_PI);
+        spin_ = 0;
+    }
     // Tilts: the head eases round to the new "up".
     upright_ += std::remainder(tank.upAngle() - upright_, TWO_PI) * (1.0f - std::exp(-TILT_FOLLOW * dt));
 
@@ -115,7 +142,7 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
             const float k = 1.0f - std::exp(-DRAG_ALONG * dt);
             vx_ += (fx - vx_) * k; vy_ += (fy - vy_) * k;
         } else {
-            const float d = std::exp(-SHAKE_DRAG * dt);
+            const float d = std::exp(-(shaking_ ? SHAKE_DRAG * 0.3f : SHAKE_DRAG) * dt);   // barely slowed mid-shake
             vx_ *= d; vy_ *= d;
         }
     }
@@ -163,7 +190,18 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
         wpX_ = x_; wpY_ = y_;   // no water to go to (e.g. mid-pour): stay put for now
         legTime_ = 0;
     };
-    const bool canSwim = !asleep_ && idle && calm_ > DAZED + EASE_IN + SWIM_START && sub > 0.35f;
+    // Rest break: every so often (at random) it stops roaming and just bobs in
+    // place for a while (random length), then carries on.
+    if (asleep_ || breakTimer_ == 0) { breakTimer_ = BREAK_MIN + frand(seed_) * (BREAK_MAX - BREAK_MIN); if (asleep_) breakLeft_ = 0; }
+    else if (breakLeft_ > 0) breakLeft_ -= dt;
+    else if ((breakTimer_ -= dt) <= 0) {
+        // random gap until the next one, and a random length for this one
+        breakTimer_ = BREAK_MIN + frand(seed_) * (BREAK_MAX - BREAK_MIN);
+        breakLeft_ = BREAK_LEN_MIN + frand(seed_) * (BREAK_LEN_MAX - BREAK_LEN_MIN);
+        resting_ = true; restLeft_ = 0.5f;   // afterwards it plans a fresh route from where it is
+    }
+    const bool onBreak = breakLeft_ > 0;
+    const bool canSwim = !asleep_ && !onBreak && idle && calm_ > DAZED + EASE_IN + SWIM_START && sub > 0.35f;
     if (canSwim) {
         legTime_ += dt;
         if (resting_) {
@@ -247,6 +285,14 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
     if (asleep_ && sub > 0.35f) {
         const float down = -(vx_ * ux + vy_ * uy);
         if (down < SLEEP_SINK) { vx_ -= ux * (SLEEP_SINK - down) * std::min(1.0f, 2 * dt); vy_ -= uy * (SLEEP_SINK - down) * std::min(1.0f, 2 * dt); }
+        // ...and drifts along the floor toward the middle, so it sleeps centred
+        // rather than tucked in a corner.
+        const float fx = -uy, fy = ux;                                   // along the floor
+        const float off = (x_ - GravityTank::W * 0.5f) * fx + (y_ - GravityTank::H * 0.5f) * fy;
+        const float want = std::clamp(-off * 0.5f, -SLEEP_CENTER, SLEEP_CENTER);   // px/s, slows as it arrives
+        const float along = vx_ * fx + vy_ * fy;
+        const float k = (want - along) * std::min(1.0f, 2 * dt);
+        vx_ += fx * k; vy_ += fy * k;
     }
 
     x_ += (vx_ + svx_) * dt; y_ += (vy_ + svy_) * dt;
@@ -295,7 +341,7 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
     // with the travelling wave; then it is pinned to its segment length.
     {
         // Asleep it bobs gently up and down in the water, rocking a little.
-        sleepBob_ += ((asleep_ ? 1.0f : 0.0f) - sleepBob_) * std::min(1.0f, dt);
+        sleepBob_ += ((asleep_ || breakLeft_ > 0 ? 1.0f : 0.0f) - sleepBob_) * std::min(1.0f, dt);   // asleep or on a rest break
         const float bt = time_;
         const float lift = (0.5f - 0.5f * std::cos(bt * BOB_SPEED)) * BOB_PX * sleepBob_;   // up from the floor only
         bobX_ = ux * lift;
@@ -360,16 +406,40 @@ void Octopus::update(float dt, GravityTank& tank, float accelX, float accelY, fl
     }
 
     upX_ = ux; upY_ = uy;               // for drawing the Zzz
-    if (asleep_) {
-        // How far up the water surface is, so the z's rise right to the top.
-        // (waterDepth looks at most 90 px, so step up in chunks; start just
-        // above its body, which pushes the water aside.)
-        float dist = RADIUS + 6, step;
-        do {
-            step = tank.waterDepth(x_ + ux * dist, y_ + uy * dist);
-            if (step > 0) dist += step;
-        } while (step >= 90 && dist < 400);
-        zzzRise_ += (dist - zzzRise_) * std::min(1.0f, 2 * dt);
+    // Shaken (and dazed after): it swells up a little, like a button popping
+    // on hover, with X eyes; it eases back to normal size once it recovers.
+    shaken_ = shaking_ || calm_ < DAZED;
+    xEyes_ = shaking_ || calm_ < DAZED + X_EYES_EXTRA;   // X eyes linger a bit past the daze
+    {
+        const float target = shaken_ ? POP_SCALE : 1.0f;
+        pop_ += (target - pop_) * (1.0f - std::exp(-(shaken_ ? 10.0f : 1.5f) * dt));   // snaps up, settles down
+    }
+    // Asleep: z's are released one after another and each floats up on its
+    // own (against gravity, like a bubble, swaying a little and growing), then
+    // fades out as it reaches the surface. Each keeps its own position, so a
+    // tilt only changes which way they drift; they never bunch up.
+    zzzTimer_ -= dt;
+    if (asleep_ && sleepTime_ > 1.5f && zzzTimer_ <= 0) {
+        zzzTimer_ = ZZZ_EVERY;
+        for (auto& z : zzz_) {
+            if (z.alive) continue;
+            const float sx = x_ + ux * (RADIUS + 4) - uy * 8, sy = y_ + uy * (RADIUS + 4) + ux * 8;   // just above it
+            z = {sx, sy, 0, 1, frand(seed_) * TWO_PI, true};
+            break;
+        }
+    }
+    for (auto& z : zzz_) {
+        if (!z.alive) continue;
+        z.age += dt;
+        const float sway = std::cos(z.age * 1.8f + z.phase) * 6.0f;   // side-to-side drift speed
+        z.x += (ux * ZZZ_SPEED - uy * sway) * dt;
+        z.y += (uy * ZZZ_SPEED + ux * sway) * dt;
+        // fade out over the last stretch below the surface; gone once in air
+        const float depth = tank.waterDepth(z.x, z.y);
+        const float target = depth < 0 ? 0.0f : std::clamp(depth / 14.0f, 0.0f, 1.0f);
+        z.alpha = std::min(z.alpha, target + 0.02f);
+        if (z.alpha <= 0.03f || z.age > 30) z.alive = false;
+        if (!asleep_) z.alpha -= dt * 1.5f;   // woken up: any left fade away quickly
     }
     sleepTime_ = asleep_ ? sleepTime_ + dt : 0.0f;
 
@@ -385,6 +455,7 @@ void Octopus::draw(Canvas& c) const
     const float rot = upright_ + spin_ + lean_ + rock_, rc = std::cos(rot), rs = std::sin(rot);
     const float yaw = 0;   // always faces the front: both eyes on us
 
+    const float ocx = x_ + bobX_, ocy = y_ + bobY_;   // centre the swelling is around
     auto drawLeg = [&](int k) {
         const float z = legZ_[k];                        // -1 behind .. 1 in front
         const Color base = z < 0 ? blend(SKIN, SKIN_DARK, static_cast<uint8_t>(-z * 150)) : SKIN;
@@ -393,8 +464,9 @@ void Octopus::draw(Canvas& c) const
             const float* b = leg_[k][i + 1];
             for (int s = 0; s < 3; s++) {               // a few dots per segment, tapering
                 const float t = s / 3.0f, f = (i + t) / SEGS;
-                const float px = a[0] + (b[0] - a[0]) * t, py = a[1] + (b[1] - a[1]) * t;
-                const float r = 3.6f - 2.4f * f;
+                const float qx = a[0] + (b[0] - a[0]) * t, qy = a[1] + (b[1] - a[1]) * t;
+                const float px = ocx + (qx - ocx) * pop_, py = ocy + (qy - ocy) * pop_;   // swollen when shaken
+                const float r = (3.6f - 2.4f * f) * pop_;
                 if (!c.overlaps(py - r, py + r)) continue;
                 c.fillCircle(px, py, r, base);
                 if (z > -0.2f) c.fillCircle(px - r * 0.3f, py - r * 0.3f, r * 0.45f, blend(base, SKIN_LIGHT, 120));
@@ -413,8 +485,9 @@ void Octopus::draw(Canvas& c) const
     for (int k = 0; k < LEGS; k++) if (legZ_[k] < 0) drawLeg(k);
 
     // Head: a shaded ellipsoid, plus eyes on its surface.
-    const float hcx = x_ + bobX_ - rs * MANTLE_Y, hcy = y_ + bobY_ + rc * MANTLE_Y;   // head centre on screen
-    const float ext = MANTLE_RY + 2;
+    const float hcx = x_ + bobX_ - rs * MANTLE_Y * pop_, hcy = y_ + bobY_ + rc * MANTLE_Y * pop_;   // head centre on screen
+    const float ext = (MANTLE_RY + 2) * pop_;
+    const float invPop = 1.0f / pop_;
     const int x0 = std::max(static_cast<int>(hcx - ext) & ~1, 0), x1 = std::min(static_cast<int>(hcx + ext) + 2, c.width);
     const int y0 = std::max(static_cast<int>(hcy - ext) & ~1, c.y0 & ~1), y1 = std::min(static_cast<int>(hcy + ext) + 2, c.y1());
     struct Eye { float x, y, rx, ry, px; bool on; };
@@ -430,7 +503,7 @@ void Octopus::draw(Canvas& c) const
     for (int y = y0; y < y1; y += 2)
         for (int x = x0; x < x1; x += 2) {
             const float dx = x + 1 - hcx, dy = y + 1 - hcy;
-            const float bx = rc * dx + rs * dy, by = -rs * dx + rc * dy;   // body frame, head centred
+            const float bx = (rc * dx + rs * dy) * invPop, by = (-rs * dx + rc * dy) * invPop;   // body frame, head centred
             const float nx = bx / MANTLE_RX, ny = by / MANTLE_RY;
             // a slightly pointed top and a flatter bottom where the legs join
             const float d = nx * nx + ny * ny * (ny > 0 ? 1.35f : 1.0f);
@@ -444,8 +517,8 @@ void Octopus::draw(Canvas& c) const
                 if (!e.on) continue;
                 const float ex = (bx - e.x) / e.rx, ey = (by - e.y) / e.ry;
                 const float ed = ex * ex + ey * ey;
-                if (ed < 1 && asleep_) {
-                    // asleep: an X for each eye
+                if (ed < 1 && (asleep_ || xEyes_)) {
+                    // asleep or shaken: an X for each eye
                     if (std::fabs(ex - ey) < 0.3f || std::fabs(ex + ey) < 0.3f) col = PUPIL;
                 } else if (ed < 1) {
                     col = ed > 0.7f ? SKIN_DARK : EYE_WHITE;
@@ -458,16 +531,19 @@ void Octopus::draw(Canvas& c) const
 
     for (int k = 0; k < LEGS; k++) if (legZ_[k] >= 0) drawLeg(k);
 
-    // Asleep: little z's float up from it (against gravity), one after another,
-    // drifting and growing, then fading out.
-    if (asleep_ && sleepTime_ > 1.5f) {
-        for (int k = 0; k < 3; k++) {
-            const float t = std::fmod(sleepTime_ / ZZZ_PERIOD + k / 3.0f, 1.0f);   // 0..1 along its rise
-            const float rise = 14 + t * std::max(zzzRise_ - 22, 20.0f), sway = std::sin(t * 6.0f + k) * 5;   // up to the surface
-            const int zx = static_cast<int>(x_ + upX_ * rise - upY_ * sway + 8);
-            const int zy = static_cast<int>(y_ + upY_ * rise + upX_ * sway);
-            const Color col = blend(ZZZ, rgb(50, 95, 175), static_cast<uint8_t>(t * t * 220));   // fades into the water as it rises
-            c.text(zx, zy, t < 0.45f ? 1 : 2, col, "z");
-        }
+    // z's floating up while it sleeps (each moves on its own; see update)
+    for (const auto& z : zzz_) {
+        if (!z.alive) continue;
+        const Color col = blend(rgb(50, 95, 175), ZZZ, static_cast<uint8_t>(std::clamp(z.alpha, 0.0f, 1.0f) * 255));
+        // Drawn from the 5x7 'Z' pattern at any size, so it grows smoothly
+        // (the font only has whole sizes), centred on the z's position.
+        static constexpr uint8_t ZGLYPH[7] = {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+        const float s = ZZZ_SMALL + (ZZZ_BIG - ZZZ_SMALL) * std::min(1.0f, z.age / ZZZ_GROW);
+        const float ox = z.x - 2.5f * s, oy = z.y - 3.5f * s;
+        const int px = std::max(1, static_cast<int>(std::ceil(s)));
+        for (int r = 0; r < 7; r++)
+            for (int k = 0; k < 5; k++)
+                if (ZGLYPH[r] & (0x10 >> k))
+                    c.fillRect(static_cast<int>(ox + k * s), static_cast<int>(oy + r * s), px, px, col);
     }
 }

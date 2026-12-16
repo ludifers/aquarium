@@ -56,6 +56,8 @@ public:
     void debugStats(char* out, int len) const;
 
     void setDaylight(float target) { daylightTarget_ = target; }
+    // How hard the tank is being shaken (0 = not): throws the water every way.
+    void setAgitation(float a) { agitation_ = a; }
     float daylight() const { return daylight_; }
 
 private:
@@ -74,6 +76,10 @@ private:
 
     // particles
     int n_ = 0;
+    float agitation_ = 0;   // set by the water task itself
+    float flipTimer_ = 0, flipAngle_ = 0, flipMix_ = 0;
+    int lastFlip_ = 0;      // last direction picked (0 down, 1/3 sides, 2 up)   // haywire gravity while shaken
+    Rng splashRng_{0x5eed1234u};
     float x_[MAXP], y_[MAXP], vx_[MAXP], vy_[MAXP], px_[MAXP], py_[MAXP], lam_[MAXP];
     float foam_[MAXP] = {};   // 0..1 whitewater: raised by impacts and spray, fades
     uint16_t nb_[MAXP][MAXN];

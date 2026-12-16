@@ -8,7 +8,9 @@
 //   water   (core 0, prio 3): particle water physics, in parallel with drawing
 //   light   (core 0, prio 4): VEML7700 10 Hz -> filter -> daylight + dark/bright events
 //   motion  (core 0, prio 4): IMU 100 Hz -> gravity + shake detection
+#include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -67,6 +69,17 @@ void waterTask(void*)
         last = t0;
         // Device frame is y-up, screen is y-down; x is mirrored on purpose
         // (tilting right sends everything left).
+        // While shaken, the water is thrown every which way (a fast back-and-forth
+        // shake would otherwise cancel out between steps).
+        {
+            static bool wasShaking = false;
+            if (motion::shaking() != wasShaking) {
+                wasShaking = motion::shaking();
+                ESP_LOGI("water", "shake mode %s (accel %.2f g)", wasShaking ? "ON" : "OFF",
+                         std::hypot(motion::dynamicAccelX(), motion::dynamicAccelY()));
+            }
+        }
+        g_tank.setAgitation(motion::shaking() ? std::clamp(std::hypot(motion::dynamicAccelX(), motion::dynamicAccelY()), 0.7f, 2.0f) : 0.0f);
         g_tank.simulate(dt, -motion::gravityX(), -motion::gravityY(), -motion::dynamicAccelX(), -motion::dynamicAccelY());
         busy += esp_timer_get_time() - t0;
         if (++n == 150) { ESP_LOGI(TAG, "water sim %.1f ms/step", busy / 150000.0f); busy = 0; n = 0; }
@@ -265,12 +278,12 @@ extern "C" void app_main(void)
     // and ~0.1 lux dark (the sensor sits low/shaded), far below the defaults.
     light_monitor::Config light;
     light.darkBelowLux = 3.0f;     // user: under 3 lux is night
-    light.brightAboveLux = 3.5f;
-    light.nightLux = 2.5f;    // scene fully night at/below this
-    light.dayLux = 4.5f;      // scene fully day at/above this
-    light.dwellS = 22.0f;     // lights on: counts as day after 22 s (a tilt toward the light doesn't)
-    light.darkDwellS = 17.0f; // lights off: 17 s, plus the 5 s fade = night at ~22 s
-    light.fadeS = 5.0f;       // then the scene dims over 5 s (was 15)
+    light.brightAboveLux = 3.1f;   // day again just above the night line
+    light.nightLux = 2.95f;   // scene look: a clean switch at the 3 lux line,
+    light.dayLux = 3.05f;     // full day above it, full night below (no half-dark in between)
+    light.dwellS = 22.0f;     // above 3 lux for 22 s, then fade to day (it stays asleep)
+    light.darkDwellS = 22.0f; // under 3 lux for 22 s, then fade to night
+    light.fadeS = 8.0f;       // fade takes 8 s: full night (and asleep) by ~30 s
     if (light_monitor::start(light) != ESP_OK) ESP_LOGW(TAG, "light monitor unavailable; staying in daytime");
 
     // Core 1 runs the world and draws; core 0 sends frames to the panel and runs the water physics.

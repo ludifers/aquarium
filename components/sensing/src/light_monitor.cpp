@@ -77,7 +77,7 @@ void task(void*)
 
         // --- hysteresis + dwell (lights off must last darkDwellS, lights on only dwellS) ---
         const bool wantsChange = isDark ? (filtered > s_cfg.brightAboveLux) : (filtered < s_cfg.darkBelowLux);
-        candidateTime = wantsChange ? candidateTime + dt : 0.0f;
+        candidateTime = wantsChange ? candidateTime + dt : std::max(0.0f, candidateTime - 2 * dt);   // a brief dip only sets it back a little
         if (candidateTime >= (isDark ? s_cfg.dwellS : s_cfg.darkDwellS)) {
             isDark = !isDark;
             candidateTime = 0;
@@ -88,15 +88,13 @@ void task(void*)
         }
 
         // --- reported daylight ---
-        // While bright (including the minute of waiting after lights-off), hold the
-        // scene at its bright level. Once dark is confirmed, fade down over fadeS.
-        if (!isDark) {
-            if (!wantsChange) held = measured;   // normal tracking while the room is lit
-            shown = held;
-        } else {
-            fadeT = std::min(fadeT + dt / s_cfg.fadeS, 1.0f);
-            shown = fadeFrom + (measured - fadeFrom) * fadeT;
-        }
+        // The scene is either full day or full night, and only changes when the
+        // dwell confirms the switch: then it fades over fadeS. The live reading
+        // never moves it directly, so nothing changes until the wait is over.
+        fadeT = std::min(fadeT + dt / s_cfg.fadeS, 1.0f);
+        held = fadeFrom + ((isDark ? 0.0f : 1.0f) - fadeFrom) * fadeT;
+        shown = held;
+        (void)measured;
         s_daylight = shown;
 
         if (++logCounter % 50 == 0)

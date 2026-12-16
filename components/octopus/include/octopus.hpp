@@ -68,10 +68,17 @@ private:
     float heading_ = 3.14159265f;  // swim direction in its own frame: 0 right, pi/2 up, pi left, -pi/2 down
     uint32_t seed_ = 12345;
     bool asleep_ = false;
+    float breakTimer_ = 0, breakLeft_ = 0;   // awake rest breaks (stop and bob)
+    float kickTimer_ = 0;          // next random fling while shaking
+    bool shaken_ = false;
+    bool xEyes_ = false;           // X eyes (shaken, and a moment after)          // being shaken or dazed: X eyes, swollen
+    float pop_ = 1.0f;             // draw scale (swells when shaken)
     float sleepBob_ = 0, bobX_ = 0, bobY_ = 0, rock_ = 0;   // sleeping bob (eased in/out)
     float sleepTime_ = 0;          // s asleep (drives the Zzz)
     float upX_ = 0, upY_ = -1;     // water's up, for drawing
-    float zzzRise_ = 60;           // px from it up to the water surface
+    struct Zzz { float x, y, age, alpha, phase; bool alive; };
+    Zzz zzz_[8] = {};               // z's floating up while asleep
+    float zzzTimer_ = 0;
     // wake trail
     struct Wake { float x, y, life, strength; };
     static constexpr int WAKE_N = 28;

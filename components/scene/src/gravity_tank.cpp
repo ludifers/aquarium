@@ -411,11 +411,58 @@ bool GravityTank::flowAt(float x, float y, float r, float& vx, float& vy) const
     return true;
 }
 
+// Shake splash: share of particles kicked per second, and kick speed (px/s per g).
+constexpr float AGIT_RATE = 6.0f;
+constexpr float AGIT_SPEED = 170.0f;
+// Shake gravity flips: how often it jumps (s) and how strong it is (x normal).
+constexpr float FLIP_EVERY = 0.1f;
+constexpr float FLIP_G = 1.3f;
+
 void GravityTank::simulate(float dt, float gravX, float gravY, float accelX, float accelY)
 {
     // Effective gravity the water feels: real gravity minus the hand's acceleration.
     const float ex = gravX - accelX, ey = gravY - accelY;
-    stepFluid(std::min(dt, 1.0f / 25), ex * G_PX, ey * G_PX);
+    // Shaken: fling water every which way. Each step some particles get a kick
+    // in a random direction, and the kicks are shared by little clumps (by
+    // position) so the water breaks into splashes rather than fizzing.
+    if (agitation_ > 0) {
+        const float pick = std::min(1.0f, AGIT_RATE * dt);
+        const float ang0 = splashRng_.uniform() * 6.2831853f;
+        for (int i = 0; i < n_; i++) {
+            if (splashRng_.uniform() > pick) continue;
+            const int cell = static_cast<int>(x_[i] / 40) * 7 + static_cast<int>(y_[i] / 40) * 13;
+            const float ang = ang0 + cell * 2.39996f + (splashRng_.uniform() - 0.5f) * 1.2f;
+            const float sp = AGIT_SPEED * agitation_ * (0.5f + splashRng_.uniform());
+            vx_[i] += std::cos(ang) * sp;
+            vy_[i] += std::sin(ang) * sp;
+        }
+    }
+    // Shaken: gravity goes haywire. Every so often it jumps to a new direction
+    // (down, up or either side, never the same twice in a row), so the water is thrown up to the
+    // ceiling, across the tank and back; it eases back to normal afterwards.
+    if (agitation_ > 0) {
+        flipTimer_ -= dt;
+        if (flipTimer_ <= 0) {
+            flipTimer_ = FLIP_EVERY;   // a new direction every 0.1 s
+            const float base = std::atan2(ey, ex);
+            // down / side / up / other side: any of the three it isn't already
+            const int pick = (lastFlip_ + 1 + static_cast<int>(splashRng_.uniform() * 3)) % 4;
+            lastFlip_ = pick;
+            const float off = pick * 1.5707963f;
+            flipAngle_ = base + off + (splashRng_.uniform() - 0.5f) * 0.8f;
+        }
+    } else {
+        flipTimer_ = 0;
+    }
+    const float flipTarget = agitation_ > 0 ? 1.0f : 0.0f;
+    flipMix_ += (flipTarget - flipMix_) * std::min(1.0f, dt * (flipTarget > flipMix_ ? 12.0f : 3.0f));
+    float gx = ex, gy = ey;
+    if (flipMix_ > 0.001f) {
+        const float g = std::max(1.0f, std::hypot(ex, ey)) * FLIP_G;
+        gx = ex + (std::cos(flipAngle_) * g - ex) * flipMix_;
+        gy = ey + (std::sin(flipAngle_) * g - ey) * flipMix_;
+    }
+    stepFluid(std::min(dt, 1.0f / 25), gx * G_PX, gy * G_PX);
     const int back = 1 - front_.load();
     buildField(fields_[back], foamFields_[back]);
     front_.store(back, std::memory_order_release);
